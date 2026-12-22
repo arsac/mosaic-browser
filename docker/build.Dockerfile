@@ -50,7 +50,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN test -n "${CHROMIUM_VERSION}" \
     && mkdir -p /tmp/ibd \
     && for f in install-build-deps.sh install-build-deps.py; do \
-         curl -fsSL -o "/tmp/ibd/$f" "https://raw.githubusercontent.com/chromium/chromium/${CHROMIUM_VERSION}/build/$f"; \
+         curl -fsSL --retry 5 -o "/tmp/ibd/$f" "https://raw.githubusercontent.com/chromium/chromium/${CHROMIUM_VERSION}/build/$f"; \
        done \
     && chmod +x /tmp/ibd/* \
     && apt-get update \
