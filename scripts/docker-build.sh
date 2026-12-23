@@ -13,7 +13,7 @@ if [ -z "${_use_existing_image:-}" ]; then
         -f "${_base_dir}/docker/build.Dockerfile" "${_base_dir}/docker"
 fi
 
-_extra_env=()
+_extra_env=(-e "ARCH=${ARCH:-x64}")
 [ -n "${_prepare_only:-}" ] && _extra_env+=(-e _prepare_only)
 [ -n "${_gha_final:-}" ] && _extra_env+=(-e _gha_final)
 [ -n "${_job_start:-}" ] && _extra_env+=(-e _job_start)

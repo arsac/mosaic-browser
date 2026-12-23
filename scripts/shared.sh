@@ -230,6 +230,12 @@ write_gn_args() {
     ours=$(sed -nE 's/^([a-z0-9_]+) *=.*/\1/p' "${_root}/flags.gn" | paste -sd'|' -)
     grep -vE "^(${ours}) *=" "${_main_repo}/flags.gn" > "${_out_dir}/args.gn"
     cat "${_root}/flags.gn" >> "${_out_dir}/args.gn"
+    # Cross-compiled on x64 as cuttle does it, against the sysroots deps.py
+    # fetched: the builder image only has x64 libraries.
+    if [ "${ARCH:-x64}" = arm64 ]; then
+        sed -i -e 's/^target_cpu = .*/target_cpu = "arm64"\nv8_target_cpu = "arm64"/' \
+            -e 's/^use_sysroot = .*/use_sysroot = true/' "${_out_dir}/args.gn"
+    fi
     cat "${_out_dir}/args.gn"
 }
 

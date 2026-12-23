@@ -78,7 +78,8 @@ def conditions(g):
     for k in [k for k in env if k.startswith("checkout_")]:
         env[k] = False
     env.update(non_git_source=True, build_with_chromium=True, checkout_linux=True,
-               checkout_x64=True, host_os="linux", host_cpu="x64")
+               checkout_x64=True, checkout_arm64=os.environ.get("ARCH") == "arm64",
+               host_os="linux", host_cpu="x64")
     return env
 
 

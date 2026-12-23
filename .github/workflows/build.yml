@@ -17,10 +17,24 @@ name: build
 # patched sources compile. A dispatch with resume_from_run starts from the tree
 # a failed run saved (same ungoogled tag, tarball and ninja), redoing only the
 # patches that changed.
+#
+# Started directly it builds x64, the one that is released. build-arm64.yml
+# calls it for ARM64, in a run of its own so neither waits for the other.
 
 on:
   push:
     branches: [main]
+  workflow_call:
+    inputs:
+      arch:
+        type: string
+        required: true
+      prepare_only:
+        type: boolean
+      resume_from_run:
+        type: string
+      force:
+        type: boolean
   workflow_dispatch:
     inputs:
       prepare_only:
@@ -40,10 +54,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ inputs.arch || 'x64' }}-${{ github.ref }}
 
 env:
-  ARCH: x64
+  ARCH: ${{ inputs.arch || 'x64' }}
 
 defaults:
   run:
@@ -61,7 +75,7 @@ jobs:
       actions: read
     outputs:
       mode: ${{ steps.plan.outputs.mode }}
-      key: ${{ steps.plan.outputs.key }}
+      artifact: ${{ steps.plan.outputs.artifact }}
       version: ${{ steps.plan.outputs.version }}
       chromium_version: ${{ steps.plan.outputs.chromium_version }}
     steps:
@@ -78,8 +92,11 @@ jobs:
         run: |
           . versions.env
           key=$(scripts/build-key.sh)
+          # release-<key> is what the release workflow publishes.
+          artifact="release-${key}"
+          [ "${ARCH}" = x64 ] || artifact="build-${ARCH}-${key}"
           {
-            echo "key=${key}"
+            echo "artifact=${artifact}"
             echo "version=${UC_TAG}-${key::12}"
             echo "chromium_version=${CHROMIUM_VERSION}"
           } >> "$GITHUB_OUTPUT"
@@ -87,7 +104,7 @@ jobs:
           if [ "${PREPARE_ONLY}" = true ]; then
             mode=prep
           else
-            if [ "${FORCE}" != true ]; then
+            if [ "${FORCE}" != true ] && [ "${ARCH}" = x64 ]; then
               # Released keys first: a release is permanent, an artifact
               # expires after 90 days.
               if gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].body' \
@@ -96,7 +113,7 @@ jobs:
               fi
             fi
             if [ "${FORCE}" != true ] && [ -z "${built}" ]; then
-              for run in $(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=release-${key}&per_page=100" \
+              for run in $(gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${artifact}&per_page=100" \
                   --jq '.artifacts[] | select(.expired | not)
                         | select(.workflow_run.head_branch == "main")
                         | select(.workflow_run.head_repository_id == .workflow_run.repository_id)
@@ -132,7 +149,7 @@ jobs:
             unchanged:*) detail=" (browser version unchanged since ${built#unchanged:}; dispatch to build)" ;;
             *) detail=" (built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${built})" ;;
           esac
-          echo "build key \`${key}\`: ${mode}${detail}" >> "$GITHUB_STEP_SUMMARY"
+          echo "${ARCH} build key \`${key}\`: ${mode}${detail}" >> "$GITHUB_STEP_SUMMARY"
 
   prep:
     runs-on: ubuntu-24.04
@@ -330,6 +347,7 @@ jobs:
       # Headed on Xvfb as well, since the WebGL spoof reads as empty without a
       # display.
       - name: Smoke test
+        if: env.ARCH == 'x64'
         run: |
           mkdir -p "${RUNNER_TEMP}/smoke"
           tar -xJf "build/release/mosaic-browser-${VERSION}-linux-x64.tar.xz" -C "${RUNNER_TEMP}/smoke" --strip-components=1
@@ -343,11 +361,11 @@ jobs:
       - name: Upload release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-${{ needs.plan.outputs.key }}
+          name: ${{ needs.plan.outputs.artifact }}
           retention-days: 90
           path: |
-            build/release/mosaic-browser-${{ env.VERSION }}-linux-x64.tar.xz
-            build/release/mosaic-browser-${{ env.VERSION }}-linux-x64.tar.xz.sha256
+            build/release/mosaic-browser-${{ env.VERSION }}-linux-${{ env.ARCH }}.tar.xz
+            build/release/mosaic-browser-${{ env.VERSION }}-linux-${{ env.ARCH }}.tar.xz.sha256
             build/release/version.json
           if-no-files-found: error
           compression-level: 0
@@ -358,6 +376,36 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
-            build/release/mosaic-browser-${{ env.VERSION }}-linux-x64.tar.xz
+            build/release/mosaic-browser-${{ env.VERSION }}-linux-${{ env.ARCH }}.tar.xz
             build/release/version.json
 
+  # An x64 runner cannot run it, so ARM64 is smoked from the upload. A failure
+  # fails the run, and the plan does not count a failed run as built.
+  smoke_arm64:
+    runs-on: ubuntu-24.04-arm
+    needs: [plan, package]
+    # Without a status function this is skipped along with build_part_10.
+    if: ${{ !cancelled() && needs.package.result == 'success' && inputs.arch == 'arm64' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.plan.outputs.artifact }}
+          path: release
+
+      # The x64 runner has these from its own Chrome; this one has no Chrome.
+      - name: Install the libraries the browser links to
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libnss3 libgtk-3-0t64 libgbm1 libasound2t64 fonts-liberation
+
+      - name: Smoke test
+        run: |
+          mkdir smoke
+          tar -xJf release/*.tar.xz -C smoke --strip-components=1
+          smoke/chrome --version
+          python3 scripts/smoke.py smoke/chrome
+          xvfb-run -a python3 scripts/smoke.py --headed smoke/chrome

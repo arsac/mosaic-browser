@@ -1,5 +1,5 @@
 #!/bin/bash
-# Package the built binaries as mosaic-browser-<version>-linux-x64.tar.xz plus a
+# Package the built binaries as mosaic-browser-<version>-linux-<arch>.tar.xz plus a
 # .sha256 and version.json, into build/release. Adapted from
 # ungoogled-chromium-portablelinux scripts/package.sh (BSD-3-Clause); the file
 # selection is cuttle's (build-linux.sh stage 7): what the browser cannot start
@@ -16,7 +16,7 @@ _version="${1:?usage: package.sh <version>}"
 _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _out_dir="${_root}/build/src/out/Default"
 _release_dir="${_root}/build/release"
-_name="mosaic-browser-${_version}-linux-x64"
+_name="mosaic-browser-${_version}-linux-${ARCH:-x64}"
 
 # shellcheck source=versions.env
 . "${_root}/versions.env"
