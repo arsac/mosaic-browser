@@ -97,10 +97,14 @@ apply_ungoogled_patches() {
     touch "${stamp}"
 }
 
-# Applies the stealth series so that a tree prepared for an earlier version of
-# the series (a resumed run) ends up exactly as a fresh prep would leave it,
-# while touching only the files whose patches changed: every other file keeps
-# its mtime, so ninja rebuilds only what the change affects.
+# Applies cuttle's stealth series, then our own patches/mosaic, so that a tree
+# prepared for an earlier version of them (a resumed run) ends up exactly as a
+# fresh prep would leave it, while touching only the files whose patches
+# changed: every other file keeps its mtime, so ninja rebuilds only what the
+# change affects.
+#
+# The order is that of the file names: cuttle numbers from 0001 and we number
+# from 1001, so ours come after all of cuttle's.
 #
 # .stealth-applied/<name>.<hash>.patch is a copy of each patch as applied. A
 # patch that changed or left the series is reversed from that copy, which
@@ -118,7 +122,7 @@ apply_stealth_patches() {
     mkdir -p "${applied}"
     shopt -s nullglob
 
-    local -a series=("${_root}"/patches/stealth/0*.patch)
+    local -a series=("${_root}"/patches/*/[0-9]*.patch)
     local -A want=() dirty=()
     local p name names rec cur files f hit
     local -a recs redo=() todo=()
@@ -133,14 +137,14 @@ apply_stealth_patches() {
         cur=""
         [ -n "${want[${name}]:-}" ] && cur="${applied}/${name}.${want[${name}]}.patch"
         files=$( ([ -z "${rec}" ] || git apply --numstat "${rec}" | cut -f3
-                  [ -z "${cur}" ] || git apply --numstat "${_root}/patches/stealth/${name}" | cut -f3) | sort -u)
+                  [ -z "${cur}" ] || git apply --numstat "${_root}"/patches/*/"${name}" | cut -f3) | sort -u)
         hit=0
         [ "${rec}" != "${cur}" ] && hit=1
         for f in ${files}; do [ -n "${dirty[${f}]:-}" ] && hit=1; done
         [ "${hit}" = 1 ] || continue
         for f in ${files}; do dirty[${f}]=1; done
         [ -n "${rec}" ] && redo=("${rec}" "${redo[@]}")
-        [ -n "${cur}" ] && todo+=("${_root}/patches/stealth/${name}")
+        [ -n "${cur}" ] && todo+=("${_root}"/patches/*/"${name}")
     done
 
     for rec in "${redo[@]}"; do
@@ -260,7 +264,7 @@ for f in gone[:40]:
 sys.exit(1 if gone else 0)'
 }
 
-# Compiles every translation unit the stealth series touches, so a patch that
+# Compiles every translation unit the patches touch, so a patch that
 # applies but no longer compiles fails here instead of hours into the build.
 # The objects stay in out/ and the full build reuses them.
 compile_patched_sources() {
@@ -273,7 +277,7 @@ compile_patched_sources() {
         else
             echo "not built by any target: ${f}"
         fi
-    done < <( (grep -h '^+++ b/' "${_root}"/patches/stealth/0*.patch | sed 's|^+++ b/||'
+    done < <( (grep -h '^+++ b/' "${_root}"/patches/*/[0-9]*.patch | sed 's|^+++ b/||'
                for f in "${_shared_dir}"/cuttle_*.cc; do
                    echo "${_shared_dest}/${f##*/}"
                done) \

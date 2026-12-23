@@ -1,0 +1,97 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1004 - no more threads run at once than hardwareConcurrency claims.
+#
+# A page can start 24 workers on the same loop and compare their throughput with
+# one worker's. On a 64-core server a persona claiming 8 cores did the work of far
+# more than 8. The browser process now restricts itself to as many CPUs as it
+# claims, before it has threads or children, and they inherit that. A host with no
+# more CPUs than the claim is left alone, so a claim above the real count can
+# still be measured. The cost is real: the whole browser gets that many CPUs, so
+# raise --fingerprint-hardware-concurrency for heavy pages.
+#
+# Based on camchrome's 1003-persona-cpu-affinity (BSD-3-Clause), which always
+# takes the lowest CPUs.
+#
+# Source: chromium 158.0.8127.107
+#   chrome/app/chrome_main_delegate.cc
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -4,10 +4,12 @@
+ 
+ #include "chrome/app/chrome_main_delegate.h"
+ 
++#include <sched.h>
+ #include <stddef.h>
+ 
+ #include <string>
+ #include <variant>
++#include <vector>
+ 
+ #include "base/base_paths.h"
+ #include "base/check.h"
+@@ -73,6 +75,8 @@
+ #include "components/variations/service/variations_network_clock.h"
+ #include "components/variations/variations_ids_provider.h"
+ #include "components/version_info/channel.h"
++#include "third_party/blink/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "content/public/app/initialize_mojo_core.h"
+ #include "content/public/common/content_client.h"
+ #include "content/public/common/content_constants.h"
+@@ -284,6 +288,42 @@ ChromeMainDelegate::GetNonWildcardDomainNonPortSchemes() {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_LINUX) && !defined(BUILDING_CHROME_RENDERER)
++// Leaves this process, and every thread and child it starts later, no more CPUs
++// than navigator.hardwareConcurrency claims. The conditions are those of patch
++// 0006, which answers that property.
++void LimitToClaimedCores(const base::CommandLine& command_line) {
++  if (!command_line.HasSwitch(cuttle::switches::kFingerprint) &&
++      !command_line.HasSwitch(
++          cuttle::switches::kFingerprintHardwareConcurrency)) {
++    return;
++  }
++  cpu_set_t allowed;
++  if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
++    return;
++  }
++  std::vector<int> cpus;
++  for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
++    if (CPU_ISSET(cpu, &allowed)) {
++      cpus.push_back(cpu);
++    }
++  }
++  const size_t claimed = cuttle::seed::HardwareConcurrency();
++  if (cpus.size() <= claimed) {
++    return;
++  }
++  // A random first CPU, so browsers sharing a host do not all crowd onto the
++  // same few.
++  const size_t first = base::RandGenerator(cpus.size());
++  cpu_set_t kept;
++  CPU_ZERO(&kept);
++  for (size_t i = 0; i < claimed; ++i) {
++    CPU_SET(cpus[(first + i) % cpus.size()], &kept);
++  }
++  sched_setaffinity(0, sizeof(kept), &kept);
++}
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+ #if !defined(BUILDING_CHROME_RENDERER)
+ // Early versions of Chrome incorrectly registered a chromehtml: URL handler,
+@@ -1230,6 +1270,12 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+ 
+ #if !defined(BUILDING_CHROME_RENDERER)
+   const bool is_browser = !command_line.HasSwitch(switches::kProcessType);
++#if BUILDFLAG(IS_LINUX)
++  // Before the first thread and child process, which inherit the limit.
++  if (is_browser) {
++    LimitToClaimedCores(command_line);
++  }
++#endif
+ #if BUILDFLAG(IS_WIN)
+   if (is_browser) {
+     CHECK(!command_line.HasSwitch(switches::kChildModuleVersion));

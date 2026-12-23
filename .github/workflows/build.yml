@@ -7,7 +7,7 @@ name: build
 # ungoogled-chromium-portablelinux.
 #
 # A push to main builds only a new browser version: ungoogled-chromium's pin or
-# the stealth series differs from the latest release. Any other change to the
+# the patches differ from the latest release. Any other change to the
 # build inputs waits for a dispatch or the next version. Either way a build key
 # (scripts/build-key.sh) already released, or built on main, is not built again
 # unless a dispatch forces it.
@@ -124,9 +124,9 @@ jobs:
                 fi
               done
             fi
-            # The browser version is ungoogled-chromium's pin plus the stealth
-            # series as vendored, compared by content: a cuttle bump that
-            # leaves patches/stealth alone is not a new browser.
+            # The browser version is ungoogled-chromium's pin plus the patches,
+            # compared by content: a cuttle bump that leaves patches/ alone is
+            # not a new browser.
             if [ -z "${built}" ] && [ "${GITHUB_EVENT_NAME}" = push ]; then
               prev=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1 --json tagName --jq '.[0].tagName // ""')
               if [ -n "${prev}" ]; then
@@ -135,7 +135,7 @@ jobs:
                     | jq -r '[.uc_tag, .uc_commit, .source_commit] | @tsv')
                 git fetch -q --depth 1 origin "${source_commit}"
                 if [ "${uc_tag}" = "${UC_TAG}" ] && [ "${uc_commit}" = "${UC_COMMIT}" ] \
-                   && [ "$(git rev-parse "${source_commit}:patches/stealth")" = "$(git rev-parse HEAD:patches/stealth)" ]; then
+                   && [ "$(git rev-parse "${source_commit}:patches")" = "$(git rev-parse HEAD:patches)" ]; then
                   built="unchanged:${prev}"
                 fi
               fi

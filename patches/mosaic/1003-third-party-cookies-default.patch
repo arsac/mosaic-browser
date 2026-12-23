@@ -1,0 +1,40 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1003 - third-party cookies follow Chrome's default under a persona.
+#
+# ungoogled-chromium blocks them in every profile. A site sees that on each
+# cross-site request: no cookie, and Sec-Fetch-Storage-Access: none where stock
+# Chrome sends active. Chrome blocks them in incognito only. This changes the
+# default, so a user setting or a policy still wins, and a launch without
+# --fingerprint-platform keeps ungoogled's.
+#
+# Based on camchrome's 1033-third-party-cookies-chrome-default (BSD-3-Clause).
+#
+# Source: chromium 158.0.8127.107
+#   components/content_settings/core/browser/cookie_settings.cc
+diff --git a/components/content_settings/core/browser/cookie_settings.cc b/components/content_settings/core/browser/cookie_settings.cc
+--- a/components/content_settings/core/browser/cookie_settings.cc
++++ b/components/content_settings/core/browser/cookie_settings.cc
+@@ -35,6 +35,7 @@
+ #include "net/cookies/cookie_setting_override.h"
+ #include "net/cookies/cookie_util.h"
+ #include "net/cookies/site_for_cookies.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ 
+@@ -76,9 +77,13 @@ ContentSettingsForOneType CookieSettings::GetCookieSettings() const {
+ 
+ void CookieSettings::RegisterProfilePrefs(
+     user_prefs::PrefRegistrySyncable* registry) {
++  // Chrome's default under a persona, ungoogled's stricter one without.
++  const CookieControlsMode default_mode =
++      cuttle::seed::GetPersona() == cuttle::seed::Persona::kNone
++          ? CookieControlsMode::kBlockThirdParty
++          : CookieControlsMode::kIncognitoOnly;
+   registry->RegisterIntegerPref(
+-      prefs::kCookieControlsMode,
+-      static_cast<int>(CookieControlsMode::kBlockThirdParty),
++      prefs::kCookieControlsMode, static_cast<int>(default_mode),
+       user_prefs::PrefRegistrySyncable::SYNCABLE_PREF);
+ }
+ 

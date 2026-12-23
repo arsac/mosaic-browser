@@ -1,0 +1,40 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1006 - navigator.keyboard.getLayoutMap() is Windows' US layout
+# under a Windows persona.
+#
+# On a US layout the maps differ in one key: IntlBackslash is "\" on Windows and
+# "<", or missing, on Linux. The layout stays US whatever the locale, because
+# automation drivers type with US key codes and a German map would contradict them.
+#
+# The difference was measured by camouwolf (docs/WINDOWS-DIVERGENCE.md).
+#
+# Source: chromium 158.0.8127.107
+#   content/browser/keyboard_lock/keyboard_lock_service_impl.cc
+diff --git a/content/browser/keyboard_lock/keyboard_lock_service_impl.cc b/content/browser/keyboard_lock/keyboard_lock_service_impl.cc
+--- a/content/browser/keyboard_lock/keyboard_lock_service_impl.cc
++++ b/content/browser/keyboard_lock/keyboard_lock_service_impl.cc
+@@ -20,6 +20,7 @@
+ #include "content/public/browser/render_widget_host.h"
+ #include "content/public/common/content_features.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/dom/keycode_converter.h"
+@@ -153,6 +154,16 @@ void KeyboardLockServiceImpl::GetKeyboardLayoutMap(
+   }
+   response->status = blink::mojom::GetKeyboardLayoutMapStatus::kSuccess;
+   response->layout_map = frame_host_impl.GetPage().GetKeyboardLayoutMap();
++  // The one key on which Windows' US layout and Linux's disagree. Other layouts,
++  // told apart by two keys that move on them, stand as the host has them.
++  auto& map = response->layout_map;
++  const auto semicolon = map.find("Semicolon");
++  const auto backslash = map.find("Backslash");
++  if (cuttle::seed::GetPersona() == cuttle::seed::Persona::kWindows &&
++      semicolon != map.end() && semicolon->second == ";" &&
++      backslash != map.end() && backslash->second == "\\") {
++    map["IntlBackslash"] = "\\";
++  }
+ 
+   std::move(callback).Run(std::move(response));
+ }

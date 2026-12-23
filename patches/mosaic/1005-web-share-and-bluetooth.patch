@@ -1,0 +1,136 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1005 - navigator.share and navigator.bluetooth exist under a
+# Windows or macOS persona.
+#
+# Chrome ships both there and neither on Linux, so their absence contradicted the
+# claimed platform. share() waits a moment and rejects with AbortError "Share
+# canceled", what a page sees when the user closes the dialog. Bluetooth answers
+# as a computer without an adapter: getAvailability() is false and requestDevice()
+# rejects with NotFoundError.
+#
+# Based on camouwolf's 0019-platform-web-features (BSD-3-Clause), which has no
+# ShareService behind navigator.share: calling it there gets the tab killed.
+#
+# Source: chromium 158.0.8127.107
+#   chrome/browser/chrome_browser_interface_binders.cc
+#   chrome/renderer/chrome_content_renderer_client.cc
+#   content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc
+diff --git a/chrome/browser/chrome_browser_interface_binders.cc b/chrome/browser/chrome_browser_interface_binders.cc
+--- a/chrome/browser/chrome_browser_interface_binders.cc
++++ b/chrome/browser/chrome_browser_interface_binders.cc
+@@ -125,6 +125,12 @@
+ #include "third_party/blink/public/mojom/webshare/webshare.mojom.h"
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX)
++#include "base/rand_util.h"
++#include "base/task/sequenced_task_runner.h"
++#include "third_party/blink/public/mojom/webshare/webshare.mojom.h"
++#endif
++
+ #if BUILDFLAG(ENABLE_SPEECH_SERVICE)
+ #include "chrome/browser/accessibility/live_caption/live_caption_controller_factory.h"
+ #include "chrome/browser/accessibility/live_caption/live_caption_speech_recognition_host.h"
+@@ -169,6 +175,32 @@ namespace chrome::internal {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_LINUX)
++// Linux has no share dialog, and a renderer that asks for an interface without
++// a binder is killed. Every share ends as when the user closes the dialog, after
++// a time a person could take to do so.
++class CanceledShareService : public blink::mojom::ShareService {
++ public:
++  static void Create(
++      content::RenderFrameHost* render_frame_host,
++      mojo::PendingReceiver<blink::mojom::ShareService> receiver) {
++    mojo::MakeSelfOwnedReceiver(std::make_unique<CanceledShareService>(),
++                                std::move(receiver));
++  }
++
++  void Share(const std::string& title,
++             const std::string& text,
++             const GURL& share_url,
++             std::vector<blink::mojom::SharedFilePtr> files,
++             ShareCallback callback) override {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(std::move(callback), blink::mojom::ShareError::CANCELED),
++        base::Milliseconds(base::RandIntInclusive(1200, 3500)));
++  }
++};
++#endif
++
+ #if BUILDFLAG(ENABLE_UNHANDLED_TAP)
+ void BindUnhandledTapWebContentsObserver(
+     content::RenderFrameHost* const host,
+@@ -534,6 +566,9 @@ void PopulateChromeFrameBinders(
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC)
+   map->Add<blink::mojom::ShareService>(&ShareServiceImpl::Create);
+ #endif
++#if BUILDFLAG(IS_LINUX)
++  map->Add<blink::mojom::ShareService>(&CanceledShareService::Create);
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   map->Add<blink::mojom::ShareService>(
+       &ForwardToJavaFrame<blink::mojom::ShareService>);
+diff --git a/chrome/renderer/chrome_content_renderer_client.cc b/chrome/renderer/chrome_content_renderer_client.cc
+--- a/chrome/renderer/chrome_content_renderer_client.cc
++++ b/chrome/renderer/chrome_content_renderer_client.cc
+@@ -154,6 +154,7 @@
+ #include "services/network/public/cpp/is_potentially_trustworthy.h"
+ #include "services/service_manager/public/cpp/interface_provider.h"
+ #include "services/tracing/public/cpp/stack_sampling/tracing_sampler_profiler.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/features_generated.h"
+@@ -1524,6 +1525,14 @@ void ChromeContentRendererClient::
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || \
+     BUILDFLAG(IS_MAC)
+   blink::WebRuntimeFeatures::EnableWebShare(true);
++#elif BUILDFLAG(IS_LINUX)
++  // Chrome ships both on Windows and macOS and neither on Linux.
++  if (const auto persona = cuttle::seed::GetPersona();
++      persona == cuttle::seed::Persona::kWindows ||
++      persona == cuttle::seed::Persona::kMacOS) {
++    blink::WebRuntimeFeatures::EnableWebShare(true);
++    blink::WebRuntimeFeatures::EnableWebBluetooth(true);
++  }
+ #endif
+ 
+   if (base::FeatureList::IsEnabled(
+diff --git a/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc b/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc
+--- a/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc
++++ b/content/browser/bluetooth/bluetooth_adapter_factory_wrapper.cc
+@@ -14,6 +14,9 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "content/browser/bluetooth/web_bluetooth_service_impl.h"
+ #include "device/bluetooth/bluetooth_adapter_factory.h"
++#include "device/bluetooth/emulation/fake_central.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ 
+ namespace content {
+ 
+@@ -75,6 +78,20 @@ void BluetoothAdapterFactoryWrapper::AcquireAdapter(
+     return;
+   }
+ 
++  // Under a persona Web Bluetooth answers as a computer without an adapter, so
++  // a page reaches neither the host's radio nor the devices around it. The
++  // absent central is the one DevTools' BluetoothEmulation installs.
++  if (cuttle::seed::GetPersona() != cuttle::seed::Persona::kNone) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&BluetoothAdapterFactoryWrapper::OnGetAdapter,
++                       weak_ptr_factory_.GetWeakPtr(), std::move(callback),
++                       base::MakeRefCounted<bluetooth::FakeCentral>(
++                           bluetooth::mojom::CentralState::ABSENT,
++                           mojo::NullReceiver())));
++    return;
++  }
++
+   CHECK(BluetoothAdapterFactory::Get()->IsLowEnergySupported(),
+         base::NotFatalUntil::M160);
+   BluetoothAdapterFactory::Get()->GetAdapter(
