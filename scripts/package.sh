@@ -9,17 +9,18 @@
 # version.json is the contract for consumers of the tarball: they read the
 # Chromium version the persona flags must match from it rather than restating it.
 #
-# Usage: package.sh <version>
+# <version> is the ungoogled-chromium tag and the start of the build key.
 set -euo pipefail
 
-_version="${1:?usage: package.sh <version>}"
 _root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _out_dir="${_root}/build/src/out/Default"
 _release_dir="${_root}/build/release"
-_name="mosaic-browser-${_version}-linux-${ARCH:-x64}"
 
 # shellcheck source=versions.env
 . "${_root}/versions.env"
+_key=$("${_root}/scripts/build-key.sh")
+_version="${UC_TAG}-${_key::12}"
+_name="mosaic-browser-${_version}-linux-${ARCH:-x64}"
 
 rm -rf "${_release_dir:?}/${_name}"
 mkdir -p "${_release_dir}/${_name}"
@@ -39,7 +40,7 @@ cp "${_root}/LICENSE" "${_root}/THIRD-PARTY.md" "${_release_dir}/${_name}/"
 cat > "${_release_dir}/version.json" <<JSON
 {
   "version": "${_version}",
-  "build_key": "$("${_root}/scripts/build-key.sh")",
+  "build_key": "${_key}",
   "chromium_version": "${CHROMIUM_VERSION}",
   "uc_tag": "${UC_TAG}",
   "uc_commit": "${UC_COMMIT}",

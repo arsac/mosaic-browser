@@ -1,112 +1,167 @@
 name: release
 
-# Publishes a successful build of main as a GitHub release: the next
-# <UC_TAG>.<n> tag at the commit it was built from, with its tarball, checksum
-# and version.json. Builds and releases are separate so a release never
-# rebuilds: each build key is released once, from the run that built it.
+# Builds a new browser version for every architecture and publishes them as one
+# GitHub release: plan decides whether there is anything to build, build.yml
+# runs once per architecture, and once all of them have passed their smoke test
+# the next <UC_TAG>.<n> tag is cut at the commit they were built from.
+#
+# One failed architecture holds the release back: re-run the failed jobs and it
+# follows, without building the others again. A re-run uses the run's own
+# commit, so when the fix is a new commit, cancel the full build its push starts
+# and dispatch with resume_from_run: the saved trees need only what changed. An
+# architecture that saved none starts from scratch.
+#
+# A push to main builds only a new browser version: ungoogled-chromium's pin or
+# the patches differ from the latest release. Any other change to the build
+# inputs waits for a dispatch or the next version. Either way a build key
+# (scripts/build-key.sh) is released once, and a released one is not built again
+# unless a dispatch forces it.
 on:
-  workflow_run:
-    workflows: [build-x64]
-    types: [completed]
+  push:
     branches: [main]
   workflow_dispatch:
     inputs:
-      run_id:
-        description: A successful build-x64 run on main whose files to release
-        required: true
+      prepare_only:
+        description: Stop after prep (pins, patches, gn and the patched sources)
+        type: boolean
+        default: false
+      resume_from_run:
+        description: Run id whose saved build trees to continue from (within their 3-day retention); an architecture without one starts from scratch
+        type: string
+        default: ""
+      force:
+        description: Build even if this build key was already released (it is not released again)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+# A push during a build waits for it, then plans against what it released.
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  release:
+  plan:
     runs-on: ubuntu-24.04
-    # A workflow_run workflow gets write access whatever the triggering run
-    # had, so only this repository's own successful push or dispatch runs are
-    # considered. The run is checked again below, which also covers a
-    # dispatched run id.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
-    # GITHUB_TOKEN only reads; the release is created with the bot's token.
     permissions:
       contents: read
       actions: read
-      attestations: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RUN_ID: ${{ inputs.run_id || github.event.workflow_run.id }}
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      trees: ${{ steps.plan.outputs.trees }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Find what to release
-        id: find
+      - name: Plan
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREPARE_ONLY: ${{ inputs.prepare_only }}
+          FORCE: ${{ inputs.force }}
+          RESUME_FROM_RUN: ${{ inputs.resume_from_run }}
         run: |
-          if ! [[ "${RUN_ID}" =~ ^[0-9]+$ ]]; then
-            echo "::error::run id must be a number"
-            exit 1
-          fi
-          IFS=$'\t' read -r name conclusion event branch repo sha < <(
-            gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
-              --jq '[.name, .conclusion, .event, .head_branch, .head_repository.full_name, .head_sha] | @tsv')
-          if [ "${name}" != build-x64 ] || [ "${conclusion}" != success ] || [ "${branch}" != main ] \
-             || [ "${repo}" != "${GITHUB_REPOSITORY}" ] \
-             || { [ "${event}" != push ] && [ "${event}" != workflow_dispatch ]; }; then
-            echo "::error::run ${RUN_ID} is not a successful build of ${GITHUB_REPOSITORY} main (${name}, ${conclusion}, ${event}, ${branch}, ${repo})"
-            exit 1
-          fi
-          # release-<key>; "release" is the name runs before build keys used.
-          artifact=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/artifacts" \
-            --jq '[.artifacts[] | select(.expired | not) | select(.name | test("^release(-[0-9a-f]{64})?$")) | .name][0] // ""')
-          # The key comes from the commit, not from anything in the artifact.
-          key=$(scripts/build-key.sh "${sha}")
-          if [ -z "${artifact}" ]; then
-            echo "Run ${RUN_ID} built nothing (planned as already built, or prep only)." >> "$GITHUB_STEP_SUMMARY"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          elif gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].body' | grep -qxF "build-key: ${key}"; then
-            echo "Build key \`${key}\` is already released." >> "$GITHUB_STEP_SUMMARY"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          else
-            {
-              echo "release=true"
-              echo "artifact=${artifact}"
-              echo "sha=${sha}"
-              echo "key=${key}"
-            } >> "$GITHUB_OUTPUT"
+          if [ -n "${RESUME_FROM_RUN}" ]; then
+            trees=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RESUME_FROM_RUN}/artifacts" --paginate \
+              --jq '.artifacts[] | select(.expired | not) | .name | select(startswith("build-cache-"))' | tr '\n' ' ')
+            if [ -z "${trees}" ]; then
+              echo "::error::Run ${RESUME_FROM_RUN} has no build tree to resume (wrong id, or past its retention)"
+              exit 1
+            fi
+            echo "trees=${trees}" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Download the build's files
-        if: steps.find.outputs.release == 'true'
+          . versions.env
+          key=$(scripts/build-key.sh)
+          notes=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate --jq '.[].body' | tr -d '\r')
+          mode=full
+          detail=""
+          if [ "${PREPARE_ONLY}" = true ]; then
+            mode=prep
+          elif [ "${FORCE}" != true ] && grep -qxF "build-key: ${key}" <<< "${notes}"; then
+            mode=skip
+            detail=" (already released)"
+          elif [ "${GITHUB_EVENT_NAME}" = push ]; then
+            # The browser version is ungoogled-chromium's pin plus the patches,
+            # compared by content: a cuttle bump that leaves patches/ alone is
+            # not a new browser.
+            prev=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1 --json tagName --jq '.[0].tagName // ""')
+            if [ -n "${prev}" ]; then
+              IFS=$'\t' read -r uc_tag uc_commit source_commit < <(
+                gh release download "${prev}" --repo "${GITHUB_REPOSITORY}" --pattern version.json --output - \
+                  | jq -r '[.uc_tag, .uc_commit, .source_commit] | @tsv')
+              git fetch -q --depth 1 origin "${source_commit}"
+              if [ "${uc_tag}" = "${UC_TAG}" ] && [ "${uc_commit}" = "${UC_COMMIT}" ] \
+                 && [ "$(git rev-parse "${source_commit}:patches")" = "$(git rev-parse HEAD:patches)" ]; then
+                mode=skip
+                detail=" (browser version unchanged since ${prev}; dispatch to build)"
+              fi
+            fi
+          fi
+          echo "mode=${mode}" >> "$GITHUB_OUTPUT"
+          echo "Build key \`${key}\`: ${mode}${detail}" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.mode != 'skip'
+    strategy:
+      # The other architecture's hours of work are kept for a re-run.
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    with:
+      arch: ${{ matrix.arch }}
+      prepare_only: ${{ needs.plan.outputs.mode == 'prep' }}
+      resume_from_run: ${{ contains(needs.plan.outputs.trees, matrix.arch) && inputs.resume_from_run || '' }}
+
+  release:
+    runs-on: ubuntu-24.04
+    needs: [plan, build]
+    # A status function, or the build parts that had nothing left to do would
+    # skip this job too. failure() covers every job of every architecture.
+    if: ${{ !cancelled() && !failure() && needs.plan.outputs.mode == 'full' && github.ref == 'refs/heads/main' }}
+    # GITHUB_TOKEN only reads; the release is created with the bot's token.
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the builds
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ steps.find.outputs.artifact }}
+          pattern: release-*
           path: release
-          github-token: ${{ github.token }}
-          repository: ${{ github.repository }}
-          run-id: ${{ env.RUN_ID }}
+          merge-multiple: true
 
-      # The files came from another run, so they are trusted only once their
-      # provenance says this repository's build workflow made them from exactly
-      # that commit, on a GitHub-hosted runner.
+      # Built from this commit by build.yml on a GitHub-hosted runner: the
+      # provenance consumers will check. The architectures are named so that a
+      # missing one fails here.
       - name: Verify the files
-        if: steps.find.outputs.release == 'true'
         env:
-          SHA: ${{ steps.find.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           cd release
-          sha256sum -c ./*.tar.xz.sha256
+          sha256sum -c ./*-linux-{x64,arm64}.tar.xz.sha256
           for f in ./*.tar.xz version.json; do
             gh attestation verify "${f}" --repo "${GITHUB_REPOSITORY}" \
               --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/build.yml" \
-              --source-digest "${SHA}" --deny-self-hosted-runners
+              --source-digest "${GITHUB_SHA}" --deny-self-hosted-runners
           done
 
       # The tag points at the build's commit, whose workflow files can differ
@@ -114,7 +169,6 @@ jobs:
       # GITHUB_TOKEN can never have (it fails with 403 "Resource not accessible
       # by integration").
       - name: Mint bot token
-        if: steps.find.outputs.release == 'true'
         id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
@@ -128,18 +182,24 @@ jobs:
       # with what changed for consumers (Chromium, ungoogled-chromium) since the
       # previous release, then GitHub's generated list of merged changes.
       - name: Release
-        if: steps.find.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          SHA: ${{ steps.find.outputs.sha }}
-          KEY: ${{ steps.find.outputs.key }}
         run: |
-          uc_tag=$(git show "${SHA}:versions.env" | sed -nE 's/^UC_TAG=(.*)/\1/p')
-          n=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${uc_tag}." --jq '.[].ref' \
-                | sed -nE "s|^refs/tags/${uc_tag//./\\.}\\.([0-9]+)$|\\1|p" | sort -n | tail -1)
-          tag="${uc_tag}.$(( ${n:-0} + 1 ))"
+          . versions.env
+          key=$(scripts/build-key.sh)
+          # Again after plan: another run may have released it since, and a
+          # re-run keeps the plan of the first attempt.
+          released=$(gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
+            --jq '.[] | select(.draft | not) | .body' | tr -d '\r')
+          if grep -qxF "build-key: ${key}" <<< "${released}"; then
+            echo "Build key \`${key}\` is already released." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          n=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/${UC_TAG}." --jq '.[].ref' \
+                | sed -nE "s|^refs/tags/${UC_TAG//./\\.}\\.([0-9]+)$|\\1|p" | sort -n | tail -1)
+          tag="${UC_TAG}.$(( ${n:-0} + 1 ))"
 
-          prev=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 1 --json tagName --jq '.[0].tagName // ""')
+          prev=$(gh release list --repo "${GITHUB_REPOSITORY}" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName // ""')
           changes="First release."
           since=()
           if [ -n "${prev}" ] && gh release download "${prev}" --repo "${GITHUB_REPOSITORY}" \
@@ -163,10 +223,10 @@ jobs:
 
           notes=$(printf '%s\n\n%s\n\n%s\n\n%s\n' \
             "${changes}" \
-            "Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID} from ${SHA}." \
+            "Built by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} from ${GITHUB_SHA}." \
             "Verify a file with \`gh attestation verify <file> --repo ${GITHUB_REPOSITORY}\`." \
-            "build-key: ${KEY}")
+            "build-key: ${key}")
           gh release create "${tag}" release/* --repo "${GITHUB_REPOSITORY}" \
-            --target "${SHA}" --title "${tag}" --prerelease \
+            --target "${GITHUB_SHA}" --title "${tag}" --prerelease \
             --notes "${notes}" --generate-notes "${since[@]}"
-          echo "Released ${tag} as a pre-release (build key \`${KEY}\`)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Released ${tag} as a pre-release (build key \`${key}\`)." >> "$GITHUB_STEP_SUMMARY"
