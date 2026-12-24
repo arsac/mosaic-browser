@@ -6,13 +6,13 @@ name: release
 # rebuilds: each build key is released once, from the run that built it.
 on:
   workflow_run:
-    workflows: [build]
+    workflows: [build-x64]
     types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
       run_id:
-        description: A successful build run on main whose files to release
+        description: A successful build-x64 run on main whose files to release
         required: true
 
 permissions:
@@ -57,7 +57,7 @@ jobs:
           IFS=$'\t' read -r name conclusion event branch repo sha < <(
             gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}" \
               --jq '[.name, .conclusion, .event, .head_branch, .head_repository.full_name, .head_sha] | @tsv')
-          if [ "${name}" != build ] || [ "${conclusion}" != success ] || [ "${branch}" != main ] \
+          if [ "${name}" != build-x64 ] || [ "${conclusion}" != success ] || [ "${branch}" != main ] \
              || [ "${repo}" != "${GITHUB_REPOSITORY}" ] \
              || { [ "${event}" != push ] && [ "${event}" != workflow_dispatch ]; }; then
             echo "::error::run ${RUN_ID} is not a successful build of ${GITHUB_REPOSITORY} main (${name}, ${conclusion}, ${event}, ${branch}, ${repo})"

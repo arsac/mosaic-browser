@@ -1,0 +1,39 @@
+name: build-x64
+
+# The x64 build, by the rules in build.yml. It is the one that is released: the
+# release workflow follows runs of this workflow by its name.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      prepare_only:
+        description: Stop after prep (pins, patches, gn and the patched sources)
+        type: boolean
+        default: false
+      resume_from_run:
+        description: Run id whose saved build tree to continue from (within its 3-day retention)
+        type: string
+        default: ""
+      force:
+        description: Build even if this build key was already built
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  x64:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    with:
+      arch: x64
+      prepare_only: ${{ inputs.prepare_only || false }}
+      resume_from_run: ${{ inputs.resume_from_run || '' }}
+      force: ${{ inputs.force || false }}

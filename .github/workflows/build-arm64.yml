@@ -2,7 +2,7 @@ name: build-arm64
 
 # The ARM64 build, next to the x64 one of the same push and by the same rules
 # (build.yml). It is not released: the run keeps the tarball for 90 days. The
-# release workflow only follows runs named "build".
+# release workflow only follows build-x64.
 
 on:
   push:

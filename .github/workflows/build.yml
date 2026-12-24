@@ -18,12 +18,10 @@ name: build
 # a failed run saved (same ungoogled tag, tarball and ninja), redoing only the
 # patches that changed.
 #
-# Started directly it builds x64, the one that is released. build-arm64.yml
-# calls it for ARM64, in a run of its own so neither waits for the other.
+# These are the shared steps. build-x64.yml and build-arm64.yml start them, each
+# in a run of its own so neither waits for the other. Only x64 is released.
 
 on:
-  push:
-    branches: [main]
   workflow_call:
     inputs:
       arch:
@@ -35,29 +33,15 @@ on:
         type: string
       force:
         type: boolean
-  workflow_dispatch:
-    inputs:
-      prepare_only:
-        description: Stop after prep (pins, patches, gn and the patched sources)
-        type: boolean
-        default: false
-      resume_from_run:
-        description: Run id whose saved build tree to continue from (within its 3-day retention)
-        type: string
-        default: ""
-      force:
-        description: Build even if this build key was already built
-        type: boolean
-        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ inputs.arch || 'x64' }}-${{ github.ref }}
+  group: build-${{ inputs.arch }}-${{ github.ref }}
 
 env:
-  ARCH: ${{ inputs.arch || 'x64' }}
+  ARCH: ${{ inputs.arch }}
 
 defaults:
   run:
