@@ -1,0 +1,51 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1012 - plain http:// goes through a tunnel at the proxy too.
+#
+# Chromium asks an HTTP proxy to fetch an http:// page itself. The proxy then
+# writes the request that the site gets, with headers in an order of its own
+# and often with a Via. At the proxy that MOSAIC_PROXY_AUTH names, such pages
+# now get a tunnel like https:// ones, so the site sees Chrome's own bytes. The
+# proxy must allow CONNECT to port 80. Other proxies are asked as before.
+#
+# Source: chromium 158.0.8127.107
+#   net/base/proxy_chain.cc
+#   net/base/proxy_chain.h
+diff --git a/net/base/proxy_chain.cc b/net/base/proxy_chain.cc
+--- a/net/base/proxy_chain.cc
++++ b/net/base/proxy_chain.cc
+@@ -15,6 +15,7 @@
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
+ #include "build/buildflag.h"
++#include "net/base/mosaic_proxy_credentials.h"
+ #include "net/base/proxy_server.h"
+ #include "net/base/proxy_string_util.h"
+ #include "net/net_buildflags.h"
+@@ -56,6 +57,11 @@ ProxyChain::ProxyChain(std::vector<ProxyServer> proxy_server_list)
+   }
+ }
+ 
++bool ProxyChain::is_get_to_proxy_allowed() const {
++  return is_single_proxy() && (First().is_http() || First().is_https()) &&
++         !mosaic::GetProxyCredentials(First().host_port_pair());
++}
++
+ // static
+ std::optional<ProxyChain> ProxyChain::InitFromPickle(
+     base::PickleIterator& pickle_iter) {
+diff --git a/net/base/proxy_chain.h b/net/base/proxy_chain.h
+--- a/net/base/proxy_chain.h
++++ b/net/base/proxy_chain.h
+@@ -171,10 +171,8 @@ class NET_EXPORT ProxyChain {
+   // Determines if HTTP GETs to the last proxy in the chain are allowed,
+   // instead of establishing a tunnel with CONNECT. This is no longer supported
+   // for QUIC proxy chains and is not currently supported for multi-proxy
+-  // chains.
+-  bool is_get_to_proxy_allowed() const {
+-    return is_single_proxy() && (First().is_http() || First().is_https());
+-  }
++  // chains. The proxy that MOSAIC_PROXY_AUTH logs in to always gets a tunnel.
++  bool is_get_to_proxy_allowed() const;
+ 
+   // Returns true if a proxy server list is available.
+   bool IsValid() const { return proxy_server_list_.has_value(); }

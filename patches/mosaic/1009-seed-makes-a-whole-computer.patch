@@ -1,0 +1,175 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1009 - a seed alone makes a whole Windows computer.
+#
+#   chrome --fingerprint=12345 --fingerprint-platform=windows
+#
+# The seed picks a laptop, whose graphics chip, threads and memory were sold
+# together, and a display. The window fills the screen above the taskbar, and
+# the User-Agent header is what navigator.userAgent says. Each of these used to
+# have a default of its own: the header said Linux, the window was taller than
+# the screen, and a graphics card for desktops came with 4 threads.
+#
+# A switch that is given wins, so a caller can still choose any part itself.
+# macOS and Linux personas are left alone.
+#
+# The laptops and displays are cuttle's (MIT).
+#
+# Source: chromium 158.0.8127.107
+#   chrome/app/chrome_main_delegate.cc
+#   chrome/app/mosaic_persona.h
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -42,6 +42,7 @@
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "build/build_config.h"
++#include "chrome/app/mosaic_persona.h"
+ #include "chrome/common/buildflags.h"
+ #include "chrome/common/channel_info.h"
+ #include "chrome/common/chrome_constants.h"
+@@ -1273,6 +1274,7 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+ #if BUILDFLAG(IS_LINUX)
+   // Before the first thread and child process, which inherit the limit.
+   if (is_browser) {
++    mosaic::CompletePersona(*base::CommandLine::ForCurrentProcess());
+     LimitToClaimedCores(command_line);
+   }
+ #endif
+diff --git a/chrome/app/mosaic_persona.h b/chrome/app/mosaic_persona.h
+new file mode 100644
+--- /dev/null
++++ b/chrome/app/mosaic_persona.h
+@@ -0,0 +1,132 @@
++// Copyright 2026 The mosaic-browser Authors. SPDX-License-Identifier: MIT
++
++#ifndef CHROME_APP_MOSAIC_PERSONA_H_
++#define CHROME_APP_MOSAIC_PERSONA_H_
++
++#include <stdint.h>
++
++#include <algorithm>
++#include <string>
++#include <string_view>
++
++#include "base/command_line.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "chrome/common/chrome_switches.h"
++#include "components/embedder_support/switches.h"
++#include "components/ungoogled/ungoogled_switches.h"
++#include "components/version_info/version_info.h"
++#include "gpu/config/gpu_switches.h"
++#include "media/base/media_switches.h"
++#include "third_party/blink/common/cuttle_fingerprint_switches.h"
++#include "third_party/blink/common/cuttle_seed.h"
++
++namespace mosaic {
++
++struct Laptop {
++  std::string_view maker;  // of the graphics chip
++  std::string_view chip;
++  std::string_view threads;
++  std::string_view memory;  // GiB
++};
++
++// Laptops as they were sold: a processor with this chip has this many threads.
++// cuttle_webgl_caps.h knows the limits of every chip here, and of no other.
++inline constexpr Laptop kLaptops[] = {
++    {"Intel", "Intel(R) Iris(R) Xe Graphics (0x00009A49)", "8", "16"},
++    {"Intel", "Intel(R) Iris(R) Xe Graphics (0x000046A6)", "16", "16"},
++    {"Intel", "Intel(R) Iris(R) Xe Graphics (0x0000A7A0)", "16", "16"},
++    {"Intel", "Intel(R) Iris(R) Xe Graphics (0x0000A7A0)", "20", "32"},
++    {"Intel", "Intel(R) UHD Graphics (0x00009B41)", "8", "16"},
++    {"Intel", "Intel(R) UHD Graphics 620 (0x00003EA0)", "8", "16"},
++    {"AMD", "AMD Radeon(TM) Graphics (0x00001638)", "12", "16"},
++    {"AMD", "AMD Radeon(TM) Graphics (0x00001638)", "16", "32"},
++};
++
++struct Display {
++  std::string_view width;
++  std::string_view height;
++};
++
++// Windows uses these without scaling, as a devicePixelRatio of 1 says.
++inline constexpr Display kDisplays[] = {
++    {"1920", "1080"},
++    {"1366", "768"},
++    {"1440", "900"},
++};
++
++// Adds what the command line does not say about the computer of a Windows
++// persona. Call it before anything reads one of these switches.
++inline void CompletePersona(base::CommandLine& command_line) {
++  if (cuttle::seed::GetPersona() != cuttle::seed::Persona::kWindows) {
++    return;
++  }
++  const auto add = [&](std::string_view name, std::string_view value) {
++    if (!command_line.HasSwitch(name)) {
++      command_line.AppendSwitchASCII(name, value);
++    }
++  };
++
++  // The highest hash wins, so a new row takes only its own share of the seeds.
++  // With a remainder instead, nearly every seed would get another computer.
++  const Laptop laptop = std::ranges::max(kLaptops, {}, [](const Laptop& row) {
++    return cuttle::seed::Hash(base::StrCat({row.chip, "|", row.threads}));
++  });
++  const Display display =
++      std::ranges::max(kDisplays, {}, [](const Display& row) {
++        return cuttle::seed::Hash(base::StrCat({row.width, "x", row.height}));
++      });
++  // Chip and display are added whole or not at all: half of one and half of
++  // another do not exist.
++  if (!command_line.HasSwitch(cuttle::switches::kFingerprintGpuVendor) &&
++      !command_line.HasSwitch(cuttle::switches::kFingerprintGpuRenderer)) {
++    add(cuttle::switches::kFingerprintGpuVendor,
++        base::StrCat({"Google Inc. (", laptop.maker, ")"}));
++    add(cuttle::switches::kFingerprintGpuRenderer,
++        base::StrCat({"ANGLE (", laptop.maker, ", ", laptop.chip,
++                      " Direct3D11 vs_5_0 ps_5_0, D3D11)"}));
++  }
++  if (!command_line.HasSwitch(cuttle::switches::kFingerprintScreenWidth) &&
++      !command_line.HasSwitch(cuttle::switches::kFingerprintScreenHeight)) {
++    add(cuttle::switches::kFingerprintScreenWidth, display.width);
++    add(cuttle::switches::kFingerprintScreenHeight, display.height);
++  }
++  add(cuttle::switches::kFingerprintHardwareConcurrency, laptop.threads);
++  add(cuttle::switches::kFingerprintDeviceMemory, laptop.memory);
++
++  // As on Windows with these chips, where Chrome's own list of driver bugs sets
++  // it. Canvases are drawn differently without it.
++  if (command_line.GetSwitchValueASCII(cuttle::switches::kFingerprintGpuVendor)
++          .find("Intel") != std::string::npos) {
++    add("msaa_is_slow", "");
++  }
++  add(switches::kFingerprintingCanvasImageDataNoise, "");
++
++  // A server has neither a graphics chip nor a microphone. Without these, pages
++  // find no WebGL and no devices.
++  add(switches::kIgnoreGpuBlocklist, "");
++  add(switches::kUseFakeDeviceForMediaStream, "");
++
++  // The window fills the screen above the taskbar.
++  const cuttle::seed::ScreenSize screen = cuttle::seed::Screen();
++  add(switches::kWindowPosition, "0,0");
++  add(switches::kWindowSize,
++      base::StrCat({base::NumberToString(screen.width), ",",
++                    base::NumberToString(screen.height -
++                                         cuttle::seed::TaskbarHeight())}));
++
++  // The User-Agent header, equal to navigator.userAgent (patch 0006).
++  std::string version = cuttle::seed::BrandVersion();
++  if (version.empty()) {
++    version = version_info::GetVersionNumber();
++  }
++  add(embedder_support::kUserAgent,
++      base::StrCat({"Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
++                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/",
++                    version.substr(0, version.find('.')),
++                    ".0.0.0 Safari/537.36"}));
++}
++
++}  // namespace mosaic
++
++#endif  // CHROME_APP_MOSAIC_PERSONA_H_

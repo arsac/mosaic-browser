@@ -58,7 +58,9 @@ copied unchanged; the source form is published at
 https://github.com/arsac/mosaic-browser/tree/main/patches/stealth. The way the
 build prepares the tree and configures it is ported from cuttle's
 `packages/browser/build`: `docker/build.Dockerfile`, `flags.gn`,
-`scripts/deps.py` and parts of `scripts/shared.sh`.
+`scripts/deps.py` and parts of `scripts/shared.sh`. The laptops and displays in
+`patches/mosaic/1009-seed-makes-a-whole-computer.patch` are from its
+`packages/cuttle/internal/fingerprint/args.go`.
 
 ```
 MIT License
@@ -198,7 +200,8 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 In `patches/mosaic/`, patches `1001` to `1004` are based on camchrome's `1011`,
 `1045`, `1033` and `1003`. Patches `1005` and `1007` are based on camouwolf's
-`0019`, `0029` and `0033`.
+`0019`, `0029` and `0033`, and `1010` takes the distances of a wheel's notch and
+the button held during a drag from its `0038` and `0039`.
 
 ```
 Copyright (c) 2026, the camchrome contributors

@@ -1,0 +1,101 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1010 - clicks, wheel turns and drags sent over CDP look like a
+# mouse's.
+#
+# Input.dispatchMouseEvent without a force gave a held button a pressure of 0,
+# where a mouse has 0.5. And every wheel event had a wheelDelta of 120, however
+# far it scrolled. Chrome on Windows scrolls 100 px for each 120, so 250 px now
+# come with 300. No driver can set wheelDelta itself. Drags came with no button
+# held. Now the left one is, up to the drop: Windows drops when it is released.
+#
+# The distance per notch on each OS is from camouwolf's
+# 0038-protocol-wheel-ticks, and the held button from its
+# 0039-protocol-drag-buttons (BSD-3-Clause). That one holds it during the drop
+# too, as Chrome on Linux does.
+#
+# Source: chromium 158.0.8127.107
+#   content/browser/devtools/protocol/input_handler.cc
+diff --git a/content/browser/devtools/protocol/input_handler.cc b/content/browser/devtools/protocol/input_handler.cc
+--- a/content/browser/devtools/protocol/input_handler.cc
++++ b/content/browser/devtools/protocol/input_handler.cc
+@@ -45,6 +45,7 @@
+ #include "content/common/input/synthetic_tap_gesture_params.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/url_constants.h"
++#include "third_party/blink/common/cuttle_seed.h"
+ #include "third_party/blink/public/common/dom/dom_node_id.h"
+ #include "third_party/blink/public/common/input/web_input_event.h"
+ #include "third_party/blink/public/common/page/page_zoom.h"
+@@ -425,6 +426,20 @@ DropData ProtocolDragDataToDropData(std::unique_ptr<Input::DragData> data) {
+   return drop_data;
+ }
+ 
++// How many CSS pixels one notch of a wheel scrolls under the persona's OS.
++// Pages see them in deltaY, next to a wheelDelta of 120.
++float PixelsPerNotch() {
++  switch (cuttle::seed::GetPersona()) {
++    case cuttle::seed::Persona::kWindows:
++      return 100;
++    case cuttle::seed::Persona::kMacOS:
++      return 40;
++    case cuttle::seed::Persona::kLinux:
++    case cuttle::seed::Persona::kNone:
++      return 120;
++  }
++}
++
+ base::expected<std::unique_ptr<blink::WebMouseEvent>, protocol::Response>
+ CreateWebMouseEvent(const std::string& event_type,
+                     double x,
+@@ -482,12 +497,9 @@ CreateWebMouseEvent(const std::string& event_type,
+     }
+     wheel_event->delta_x = static_cast<float>(scaled_delta_x);
+     wheel_event->delta_y = static_cast<float>(scaled_delta_y);
+-    if (wheel_event->delta_x != 0.0f) {
+-      wheel_event->wheel_ticks_x = wheel_event->delta_x > 0.0f ? 1.0f : -1.0f;
+-    }
+-    if (wheel_event->delta_y != 0.0f) {
+-      wheel_event->wheel_ticks_y = wheel_event->delta_y > 0.0f ? 1.0f : -1.0f;
+-    }
++    const float notch = PixelsPerNotch() * scale_factor;
++    wheel_event->wheel_ticks_x = wheel_event->delta_x / notch;
++    wheel_event->wheel_ticks_y = wheel_event->delta_y / notch;
+     wheel_event->phase = blink::WebMouseWheelEvent::kPhaseBegan;
+     wheel_event->delta_units = ui::ScrollGranularity::kScrollByPrecisePixel;
+     wheel_event->dispatch_type = blink::WebInputEvent::DispatchType::kBlocking;
+@@ -506,7 +518,11 @@ CreateWebMouseEvent(const std::string& event_type,
+   mouse_event->button = event_button;
+   mouse_event->click_count = click_count.value_or(0);
+   mouse_event->pointer_type = GetPointerType(pointer_type.value_or(""));
+-  mouse_event->force = force.value_or(0);
++  // A real mouse leaves the force unset, and pages then see a pressure of 0.5
++  // while a button is held.
++  if (force.has_value()) {
++    mouse_event->force = *force;
++  }
+   mouse_event->tangential_pressure = tangential_pressure.value_or(0);
+   mouse_event->tilt_x = tilt_x.value_or(0);
+   mouse_event->tilt_y = tilt_y.value_or(0);
+@@ -1493,9 +1509,12 @@ void InputHandler::OnWidgetForDispatchDragEvent(
+   std::unique_ptr<DropData> drop_data =
+       std::make_unique<DropData>(ProtocolDragDataToDropData(std::move(data)));
+   widget_host->FilterDropData(drop_data.get());
+-  int event_modifiers =
++  // What is dragged hangs on the left button, and letting go of it is the drop.
++  const int drop_modifiers =
+       GetEventModifiers(modifiers.value_or(blink::WebInputEvent::kNoModifiers),
+                         false, false, 0, 0);
++  const int event_modifiers =
++      drop_modifiers | blink::WebInputEvent::kLeftButtonDown;
+   if (event_type == Input::DispatchDragEvent::TypeEnum::DragEnter) {
+     widget_host->DragTargetDragEnter(
+         *drop_data, point, point, mask, event_modifiers,
+@@ -1540,7 +1559,7 @@ void InputHandler::OnWidgetForDispatchDragEvent(
+                       },
+                       std::move(callback)));
+             },
+-            std::move(drop_data), event_modifiers, std::move(callback),
++            std::move(drop_data), drop_modifiers, std::move(callback),
+             std::move(target), point));
+ 
+   } else if (event_type == Input::DispatchDragEvent::TypeEnum::DragCancel) {

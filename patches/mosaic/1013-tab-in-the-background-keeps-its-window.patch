@@ -1,0 +1,72 @@
+# mosaic-browser - Copyright 2026 The mosaic-browser Authors - MIT
+# mosaic patch #1013 - a tab in the background keeps its place in its window.
+#
+# Playwright keeps every tab visible (Emulation.setFocusEmulationEnabled). For
+# one that is not in front, Chromium then took the page itself for the window:
+# outerHeight was innerHeight, and screenY was the height of the tab strip and
+# the toolbar. A click had the same coordinates on the screen as in the page.
+# So it was for tabs that were restored or opened in the background, too.
+#
+# Such tabs hang below the root of their browser window. They now get that
+# window's bounds, and the place at its lower end that a tab in front has.
+# A tab whose page knows that it is hidden stays as it is in Chrome.
+#
+# Source: chromium 158.0.8127.107
+#   content/browser/renderer_host/render_widget_host_view_aura.cc
+diff --git a/content/browser/renderer_host/render_widget_host_view_aura.cc b/content/browser/renderer_host/render_widget_host_view_aura.cc
+--- a/content/browser/renderer_host/render_widget_host_view_aura.cc
++++ b/content/browser/renderer_host/render_widget_host_view_aura.cc
+@@ -243,6 +243,18 @@ bool ShouldInputArabicIndicDigits(const ui::KeyEvent& event) {
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++// The root window of the browser window that a tab in the background belongs
++// to, if its page is told that it is in front. Null for any other view. views
++// keeps such a tab directly below the root, not in the content window.
++aura::Window* RootOfBackgroundTab(const RenderWidgetHostImpl* host,
++                                  aura::Window* view) {
++  if (!host || !host->IsFocusEmulationEnabled()) {
++    return nullptr;
++  }
++  aura::Window* root = view->GetRootWindow();
++  return root && view->parent()->parent() == root ? root : nullptr;
++}
++
+ }  // namespace
+ 
+ #if BUILDFLAG(IS_WIN)
+@@ -890,10 +902,21 @@ bool RenderWidgetHostViewAura::ShouldShowStaleContentOnEviction() {
+ }
+ 
+ gfx::Rect RenderWidgetHostViewAura::GetViewBounds() {
++  // Where the page is when its tab is in front.
++  if (RootOfBackgroundTab(host(), window_)) {
++    return GetViewBoundsWithoutTransform();
++  }
+   return window_->GetBoundsInScreen();
+ }
+ 
+ gfx::Rect RenderWidgetHostViewAura::GetViewBoundsWithoutTransform() {
++  // A page reaches down to the end of its window.
++  if (RootOfBackgroundTab(host(), window_)) {
++    gfx::Rect page(window_->bounds().size());
++    page.Offset(GetBoundsInScreenWithoutTransform().bottom_left() -
++                page.bottom_left());
++    return page;
++  }
+   return window_->GetBoundsInScreenWithoutTransform();
+ }
+ 
+@@ -1390,7 +1413,11 @@ gfx::Rect RenderWidgetHostViewAura::GetBoundsInScreenWithoutTransform() {
+   }
+ #endif
+ 
+-  aura::Window* top_level = window_->GetToplevelWindow();
++  // In the background, GetToplevelWindow() is the tab itself.
++  aura::Window* top_level = RootOfBackgroundTab(host(), window_);
++  if (!top_level) {
++    top_level = window_->GetToplevelWindow();
++  }
+   CHECK(top_level);
+   return top_level->GetBoundsInScreenWithoutTransform();
+ }
